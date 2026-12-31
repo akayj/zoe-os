@@ -1,0 +1,56 @@
+name: Zoe CI
+on:
+  push:
+    branches: [main, ci/zoe-actions]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  kernel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install ziglang==0.14.1
+      - run: python -m ziglang build
+      - run: python -m ziglang build test
+      - name: Check Python to kernel socket response
+        run: |
+          zig-out/bin/zoe-kernel &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          python - <<'PY'
+          import json, socket, time
+          from pathlib import Path
+          path = '/tmp/zoe-bus.sock'
+          for _ in range(100):
+              if Path(path).is_socket():
+                  break
+              time.sleep(0.05)
+          with socket.socket(socket.AF_UNIX) as client:
+              client.settimeout(5)
+              client.connect(path)
+              client.sendall(b'{"intent":"PING"}\n')
+              reply = json.loads(client.makefile('rb').readline())
+              assert reply['status'] == 'ROUTED', reply
+          PY
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m compileall -q core tools tests
+      - run: python -m pip install requests
+      - run: python -m unittest discover -s tests -v
